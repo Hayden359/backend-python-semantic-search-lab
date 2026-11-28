@@ -139,7 +139,30 @@ def build_search_text(document: dict[str, Any]) -> str:
     Embedding only the title may lose important meaning. Embedding title,
     category, summary, and tags gives the model more context.
     """
-    raise NotImplementedError("TODO: Build searchable text from document fields.")
+    parts = []
+    for field in ("title", "category", "summary"):
+        value = document.get(field)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+
+    tags = document.get("tags")
+    if isinstance(tags, str):
+        tag_values = [tags]
+    elif isinstance(tags, (list, tuple, set)):
+        tag_values = tags
+    else:
+        tag_values = []
+
+    parts.extend(
+        str(tag).strip()
+        for tag in tag_values
+        if tag is not None and str(tag).strip()
+    )
+
+    search_text = " ".join(parts)
+    if not search_text:
+        raise ValueError("Document must contain searchable text.")
+    return search_text
 
 
 def prepare_documents(raw_documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -158,7 +181,42 @@ def prepare_documents(raw_documents: list[dict[str, Any]]) -> list[dict[str, Any
     - ValueError if a required field is missing.
     - ValueError if raw_documents is empty.
     """
-    raise NotImplementedError("TODO: Validate and prepare documents.")
+    if not isinstance(raw_documents, list):
+        raise ValueError("raw_documents must be a list.")
+    if not raw_documents:
+        raise ValueError("raw_documents must not be empty.")
+
+    prepared = []
+    for document in raw_documents:
+        if not isinstance(document, dict):
+            raise ValueError("Each document must be a dictionary.")
+
+        for field in REQUIRED_DOCUMENT_FIELDS:
+            if field not in document:
+                raise ValueError(f"Document is missing required field: {field}")
+            value = document[field]
+            if value is None or (isinstance(value, str) and not value.strip()):
+                raise ValueError(f"Document has an empty required field: {field}")
+
+        copied = {
+            "id": document["id"],
+            "title": document["title"],
+            "category": document["category"],
+            "summary": document["summary"],
+            "source": document["source"],
+        }
+        if "tags" in document:
+            tags = document["tags"]
+            if isinstance(tags, list):
+                copied["tags"] = list(tags)
+            elif isinstance(tags, tuple):
+                copied["tags"] = list(tags)
+            else:
+                copied["tags"] = tags
+        copied["text"] = build_search_text(document)
+        prepared.append(copied)
+
+    return prepared
 
 
 def cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
@@ -174,7 +232,17 @@ def cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
 
     Do not use numpy for this lab. Implement the math with basic Python.
     """
-    raise NotImplementedError("TODO: Compute cosine similarity.")
+    if len(vector_a) != len(vector_b):
+        raise ValueError("Vectors must have the same dimensions.")
+
+    dot_product = sum(a * b for a, b in zip(vector_a, vector_b))
+    magnitude_a = sum(a * a for a in vector_a) ** 0.5
+    magnitude_b = sum(b * b for b in vector_b) ** 0.5
+
+    if magnitude_a == 0.0 or magnitude_b == 0.0:
+        return 0.0
+
+    return float(dot_product / (magnitude_a * magnitude_b))
 
 
 def embed_documents(
@@ -193,7 +261,18 @@ def embed_documents(
 
     Do not mutate the input documents.
     """
-    raise NotImplementedError("TODO: Embed each prepared document.")
+    embedded = []
+    for document in prepared_documents:
+        if "text" not in document:
+            raise ValueError("Prepared document is missing required 'text' field.")
+
+        copied = dict(document)
+        if isinstance(document.get("tags"), list):
+            copied["tags"] = list(document["tags"])
+        copied["embedding"] = list(embedding_model.embed(document["text"]))
+        embedded.append(copied)
+
+    return embedded
 
 
 def rank_documents(
@@ -225,7 +304,32 @@ def rank_documents(
             "score": 0.87
         }
     """
-    raise NotImplementedError("TODO: Rank documents by query similarity.")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Query must be a non-empty string.")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
+        raise ValueError("top_k must be a positive integer.")
+
+    query_embedding = embedding_model.embed(query)
+    ranked = []
+
+    for document in embedded_documents:
+        if "embedding" not in document:
+            raise ValueError("Embedded document is missing required 'embedding' field.")
+
+        score = cosine_similarity(query_embedding, document["embedding"])
+        ranked.append(
+            {
+                "id": document["id"],
+                "title": document["title"],
+                "category": document["category"],
+                "summary": document["summary"],
+                "source": document["source"],
+                "score": float(score),
+            }
+        )
+
+    ranked.sort(key=lambda result: result["score"], reverse=True)
+    return ranked[:top_k]
 
 
 def semantic_search(
@@ -247,7 +351,9 @@ def semantic_search(
 
     This function should orchestrate the smaller helper functions.
     """
-    raise NotImplementedError("TODO: Run the full semantic search workflow.")
+    prepared = prepare_documents(raw_documents)
+    embedded = embed_documents(prepared, embedding_model)
+    return rank_documents(query, embedded, embedding_model, top_k=top_k)
 
 
 def main() -> None:
